@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Transcriptor médico</title>
+<style>
+:root{--fs:18px}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:14px;color:#fff;
+background:linear-gradient(135deg,#ff2d87 0%,#7b2cff 35%,#00b4ff 70%,#00e0a0 100%);
+background-attachment:fixed;display:flex;flex-direction:column;overflow:hidden}
+.bg{position:fixed;inset:0;z-index:0;pointer-events:none;display:flex;flex-direction:column;justify-content:space-around;align-items:center;font-weight:900;font-size:22vmin;line-height:1;color:rgba(255,255,255,.1);letter-spacing:-.04em}
+header,main,.tools{position:relative;z-index:1}
+header{display:flex;gap:8px;align-items:center;padding:calc(env(safe-area-inset-top,0px) + 10px) 12px 8px;flex-wrap:wrap}
+.dot{width:14px;height:14px;border-radius:50%;background:#999}
+.dot.on{background:#3dff8f;box-shadow:0 0 12px #3dff8f}
+.dot.warn{background:#ffd23d}
+#status{font-weight:700;flex:1;min-width:120px}
+button{font:inherit;font-weight:700;border:0;border-radius:12px;padding:8px 12px;color:#fff;background:rgba(0,0,0,.45);backdrop-filter:blur(8px)}
+button.main{background:#111;padding:10px 16px}
+button:focus-visible,input:focus-visible{outline:3px solid #fff}
+main{flex:1;overflow-y:auto;padding:8px 12px 12px;display:flex;flex-direction:column;gap:10px}
+.blk{max-width:92%;padding:12px 16px;border-radius:18px;background:rgba(0,0,0,.55);backdrop-filter:blur(10px);font-size:var(--fs);line-height:1.35}
+.blk.c{align-self:flex-start;border-left:6px solid #5ee1ff}
+.blk.l{align-self:flex-end;border-right:6px solid #ffc13d}
+.who{font-size:.5em;font-weight:800;opacity:.8;margin-bottom:2px}
+.blk.interim{opacity:.7}
+.ab{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px}
+.ab span{font-size:.55em;background:rgba(255,255,255,.18);border-radius:10px;padding:4px 10px}
+.ab b{color:#ffe56b}
+.tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:8px 12px calc(env(safe-area-inset-bottom,0px) + 10px)}
+.tools input[type=range]{flex:1;min-width:90px}
+.setup{margin:auto;max-width:520px;background:rgba(0,0,0,.55);padding:20px;border-radius:20px;backdrop-filter:blur(10px)}
+.setup input{width:100%;padding:12px;border-radius:12px;border:0;font:inherit;margin:8px 0 12px}
+.setup p{margin:6px 0;font-size:.95em}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<div class="bg" aria-hidden="true"><span>LISTEN</span><span>ESCUCHAR</span></div>
+
+<header>
+  <span id="dot" class="dot"></span>
+  <span id="status">Listo</span>
+  <button id="go" class="main">Compartir pestaña</button>
+  <button id="stop" class="hide">Detener</button>
+</header>
+
+<main id="out">
+  <div class="setup" id="setup">
+    <p><b>Listo para usar, sin cuentas ni claves.</b></p>
+    <p><b>Modo rápido y preciso (opcional):</b> pega aquí una clave de Deepgram. Escribe palabra por palabra, en inglés y español. Si lo dejas vacío usa el modo local sin clave.</p>
+    <input id="key" type="password" placeholder="Clave de Deepgram (opcional)" autocomplete="off">
+    <p>1. Pulsa <b>Compartir pestaña</b>, elige la pestaña de la llamada y marca <b>Compartir audio de la pestaña</b>.</p>
+    <p>2. La primera vez descarga el modelo de voz (unos 80 MB, una sola vez). Después abre al instante.</p>
+    <p>El micrófono nunca se activa y el audio no sale de tu computadora.</p>
+  </div>
+</main>
+
+<div class="tools">
+  <button id="swap" title="Intercambiar etiquetas">⇄ Cliente/LEP</button>
+  <button id="copy">Copiar</button>
+  <button id="save">Descargar</button>
+  <button id="clear">Limpiar</button>
+  <input id="size" type="range" min="12" max="40" value="18" aria-label="Tamaño de letra">
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const out=$('out'),statusEl=$('status'),dot=$('dot');
+let ws,rec,stream,keepTimer,wake,active=false,swapped=false,retry=0;
+let blocks=[],cloud=false;
+try{$('key').value=localStorage.getItem('dgkey')||''}catch(e){}
+
+/* ---------- Siglas médicas ---------- */
+const AB={
+BP:"Blood pressure / Presión arterial",HR:"Heart rate / Frecuencia cardíaca",RR:"Respiratory rate / Frecuencia respiratoria",
+O2:"Oxygen / Oxígeno",SPO2:"Oxygen saturation / Saturación de oxígeno",SOB:"Shortness of breath / Falta de aire",
+CP:"Chest pain / Dolor de pecho",N:"Nausea",NV:"Nausea y vómito",NVD:"Nausea, vómito, diarrea",HA:"Headache / Dolor de cabeza",
+ER:"Emergency room / Sala de emergencias",ED:"Emergency department / Emergencias",ICU:"Intensive care unit / Cuidados intensivos",
+OR:"Operating room / Quirófano",PCP:"Primary care physician / Médico de cabecera",MD:"Medical doctor / Médico",
+RN:"Registered nurse / Enfermera(o)",NP:"Nurse practitioner / Enfermera practicante",PA:"Physician assistant / Asistente médico",
+EKG:"Electrocardiogram / Electrocardiograma",ECG:"Electrocardiogram / Electrocardiograma",EEG:"Electroencephalogram / Electroencefalograma",
+CT:"CT scan / Tomografía",MRI:"Magnetic resonance imaging / Resonancia magnética",US:"Ultrasound / Ultrasonido",
+CBC:"Complete blood count / Hemograma completo",BMP:"Basic metabolic panel / Panel metabólico básico",CMP:"Comprehensive metabolic panel / Panel metabólico completo",
+UA:"Urinalysis / Análisis de orina",UTI:"Urinary tract infection / Infección urinaria",URI:"Upper respiratory infection / Infección respiratoria alta",
+COPD:"Chronic obstructive pulmonary disease / EPOC",CHF:"Congestive heart failure / Insuficiencia cardíaca",MI:"Myocardial infarction / Infarto",
+CAD:"Coronary artery disease / Enfermedad coronaria",HTN:"Hypertension / Hipertensión",HLD:"Hyperlipidemia / Colesterol alto",
+DM:"Diabetes mellitus / Diabetes",T2DM:"Type 2 diabetes / Diabetes tipo 2",T1DM:"Type 1 diabetes / Diabetes tipo 1",
+A1C:"Hemoglobin A1C / Hemoglobina glicosilada",GERD:"Acid reflux / Reflujo ácido",IBS:"Irritable bowel syndrome / Colon irritable",
+CVA:"Stroke / Derrame cerebral",TIA:"Mini-stroke / Ataque isquémico transitorio",DVT:"Deep vein thrombosis / Trombosis venosa profunda",
+PE:"Pulmonary embolism / Embolia pulmonar",AFIB:"Atrial fibrillation / Fibrilación auricular",CKD:"Chronic kidney disease / Enfermedad renal crónica",
+HIV:"Human immunodeficiency virus / VIH",STD:"Sexually transmitted disease / ETS",STI:"Sexually transmitted infection / ITS",
+TB:"Tuberculosis",ADHD:"Attention deficit disorder / TDAH",PTSD:"Post-traumatic stress disorder / Estrés postraumático",
+OCD:"Obsessive-compulsive disorder / TOC",OB:"Obstetrics / Obstetricia",GYN:"Gynecology / Ginecología",OBGYN:"Obstetrics & gynecology / Ginecología y obstetricia",
+LMP:"Last menstrual period / Última regla",EDD:"Estimated due date / Fecha probable de parto",C:"Cesarean / Cesárea",
+PT:"Physical therapy / Terapia física",OT:"Occupational therapy / Terapia ocupacional",ENT:"Ear, nose, throat / Otorrino",
+DOB:"Date of birth / Fecha de nacimiento",SSN:"Social Security number / Número de Seguro Social",ID:"Identification / Identificación",
+DX:"Diagnosis / Diagnóstico",RX:"Prescription / Receta",HX:"History / Historial",TX:"Treatment / Tratamiento",SX:"Symptoms / Síntomas",
+PMH:"Past medical history / Historial médico",FH:"Family history / Historial familiar",NKDA:"No known drug allergies / Sin alergias a medicamentos",
+BID:"Twice a day / Dos veces al día",TID:"Three times a day / Tres veces al día",QID:"Four times a day / Cuatro veces al día",
+QD:"Once a day / Una vez al día",PRN:"As needed / Según necesidad",PO:"By mouth / Por vía oral",IV:"Intravenous / Intravenoso",
+IM:"Intramuscular",NPO:"Nothing by mouth / En ayunas",OTC:"Over the counter / Sin receta",QHS:"At bedtime / Al acostarse",
+MG:"Milligrams / Miligramos",ML:"Milliliters / Mililitros",NSAID:"Anti-inflammatory / Antiinflamatorio",
+HIPAA:"Health privacy law / Ley de privacidad médica",EOB:"Explanation of benefits / Explicación de beneficios",
+PPO:"Preferred provider org. / Seguro PPO",HMO:"Health maintenance org. / Seguro HMO",DNR:"Do not resuscitate / No resucitar",
+AMA:"Against medical advice / Contra consejo médico",LEP:"Limited English proficient / Inglés limitado",WIC:"Women, Infants, Children program",
+ASAP:"As soon as possible / Lo antes posible",FYI:"For your information / Para su información"
+};
+function normAcr(t){ // "B P" -> "BP"
+  return t.replace(/\b(?:[A-Z]\.?\s){1,4}[A-Z]\.?(?=\W|$)/g,m=>{const j=m.replace(/[\s.]/g,'');return AB[j]?j:m});
+}
+function acrOf(t){
+  const found=[],seen=new Set();
+  (t.match(/\b[A-Z][A-Z0-9]{1,5}\b/g)||[]).forEach(a=>{if(AB[a]&&!seen.has(a)){seen.add(a);found.push(a)}});
+  return found;
+}
+
+/* ---------- Números ---------- */
+const NW={zero:0,oh:0,o:0,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,
+cero:0,uno:1,dos:2,tres:3,cuatro:4,cinco:5,seis:6,siete:7,ocho:8,nueve:9};
+function wordsToDigits(t){
+  return t.replace(/\b((?:zero|oh|one|two|three|four|five|six|seven|eight|nine|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)(?:[\s,.-]+(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|\d)){3,})\b/gi,
+   m=>m.split(/[\s,.-]+/).map(w=>/\d/.test(w)?w:NW[w.toLowerCase()]).join(''));
+}
+function joinNums(t){
+  t=wordsToDigits(t);
+  return t.replace(/\d+(?:[\s.,-]+\d+)+/g,m=>{
+    const g=m.split(/[\s.,-]+/);
+    const total=g.join('').length;
+    if(total>=6&&g.every(x=>x.length<=4))return g.join('');
+    return m;
+  });
+}
+const clean=t=>joinNums(normAcr(t));
+
+/* ---------- Render ---------- */
+const lab=k=>{ if(swapped)k=k==='c'?'l':'c'; return k==='c'?'Cliente · inglés':'LEP · español'};
+function blockEl(b){
+  const d=document.createElement('div');
+  d.className='blk '+(swapped?(b.k==='c'?'l':'c'):b.k);
+  const txt=clean(b.t),ac=acrOf(txt);
+  d.innerHTML='<div class="who"></div><div class="tx"></div>'+(ac.length?'<div class="ab"></div>':'');
+  d.querySelector('.who').textContent=lab(b.k);
+  d.querySelector('.tx').textContent=txt;
+  if(ac.length){const a=d.querySelector('.ab');ac.forEach(x=>{const s=document.createElement('span');s.innerHTML='<b></b> = <i></i>';s.querySelector('b').textContent=x;s.querySelector('i').textContent=AB[x];a.appendChild(s)})}
+  return d;
+}
+function render(){
+  const near=out.scrollHeight-out.scrollTop-out.clientHeight<160;
+  out.innerHTML='';
+  blocks.forEach(b=>out.appendChild(blockEl(b)));
+  if(interim){const e=blockEl(interim);e.classList.add('interim');out.appendChild(e)}
+  if(near)out.scrollTop=out.scrollHeight;
+}
+let interim=null;
+
+function labelFor(words,spk){
+  const c={en:0,es:0};
+  words.forEach(w=>{const l=(w.language||'').slice(0,2);if(c[l]!==undefined)c[l]++});
+  if(c.en+c.es>0)return c.en>=c.es?'c':'l';
+  return spk===1?'l':'c';
+}
+function onMsg(ev){
+  let m;try{m=JSON.parse(ev.data)}catch(e){return}
+  if(m.type&&m.type!=='Results')return;
+  const alt=m.channel&&m.channel.alternatives&&m.channel.alternatives[0];
+  if(!alt||!alt.transcript)return;
+  const words=alt.words||[];
+  // agrupar por hablante consecutivo
+  const segs=[];
+  words.forEach(w=>{
+    const sp=w.speaker||0,l=(w.language||'').slice(0,2),key=l||('s'+sp);
+    const last=segs[segs.length-1];
+    if(last&&last.key===key)last.w.push(w);else segs.push({key,sp,w:[w]});
+  });
+  if(!segs.length)segs.push({key:'x',sp:0,w:[{punctuated_word:alt.transcript}]});
+  const parts=segs.map(s=>({k:labelFor(s.w,s.sp),t:s.w.map(x=>x.punctuated_word||x.word).join(' ')}));
+  if(!m.is_final){interim={k:parts[parts.length-1].k,t:parts.map(p=>p.t).join(' ')};render();return}
+  interim=null;
+  parts.forEach(p=>{
+    const last=blocks[blocks.length-1];
+    if(last&&last.k===p.k&&Date.now()-last.ts<12000){last.t+=' '+p.t;last.ts=Date.now()}
+    else blocks.push({k:p.k,t:p.t,ts:Date.now()});
+  });
+  render();
+}
+
+/* ---------- Transcripción local (Whisper) ---------- */
+const workerSrc=`
+import {pipeline} from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1';
+let asr;
+async function load(){
+  const prog=p=>{if(p.status==='progress')postMessage({t:'prog',v:Math.round(p.progress||0)})};
+  let gpu=false;
+  try{gpu=!!(self.navigator.gpu&&await self.navigator.gpu.requestAdapter())}catch(e){}
+  const opt={device:'webgpu',dtype:{encoder_model:'fp32',decoder_model_merged:'q4'},progress_callback:prog};
+  if(gpu){
+    try{asr=await pipeline('automatic-speech-recognition','onnx-community/whisper-small',opt)}
+    catch(e){try{asr=await pipeline('automatic-speech-recognition','onnx-community/whisper-base',opt)}catch(e2){gpu=false}}
+  }
+  if(!asr)asr=await pipeline('automatic-speech-recognition','Xenova/whisper-base',{progress_callback:prog});
+  postMessage({t:'ready'});
+}
+const ready=load().catch(e=>postMessage({t:'err',v:String(e)}));
+onmessage=async e=>{
+  await ready;
+  try{const r=await asr(e.data.audio,{task:'transcribe',chunk_length_s:30});postMessage({t:'text',v:(r.text||'').trim()})}
+  catch(err){postMessage({t:'text',v:''})}
+};`;
+let worker,ctx,node,src,dog,pending=0,modelReady=false;
+const BAD=/^(thank you\.?|thanks for watching\.?|gracias\.?|gracias por ver el video\.?|subtitulos.*|subtítulos.*|\[.*\]|\(.*\)|you|\.+)$/i;
+const ES=new Set('el la los las de que y en un una es por con para no se su al lo como más pero sus le ya o este sí porque esta entre cuando muy sin sobre también me hasta hay donde quien desde todo nos durante todos uno les ni contra otros ese eso ante ellos e esto mí antes algunos qué unos yo otro otras otra él tanto esa estos mucho quienes nada muchos cual poco ella estar estas algunas algo nosotros mi mis tú te ti tu tus ellas nosotras vosotros usted tengo tiene dolor desde hace días estoy está'.split(' '));
+const EN=new Set('the of and to in is you that it he was for on are as with his they at be this have from or one had by word but not what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go see number no way could people my than first water been call who oil its now find long down day did get come made may part i am have pain since days ago feel doctor yes okay'.split(' '));
+function lang(t){
+  const w=t.toLowerCase().replace(/[^a-záéíóúñü\s]/g,' ').split(/\s+/).filter(Boolean);
+  let e=0,s=0;w.forEach(x=>{if(ES.has(x))s++;if(EN.has(x))e++});
+  if(/[ñáéíóú¿¡]/i.test(t))s+=2;
+  return s>e?'l':'c';
+}
+function setProg(v){setStatus('Descargando modelo de voz… '+v+'%','warn')}
+function startWorker(){
+  if(worker)return;
+  worker=new Worker(URL.createObjectURL(new Blob([workerSrc],{type:'text/javascript'})),{type:'module'});
+  worker.onmessage=e=>{
+    const m=e.data;
+    if(m.t==='prog')setProg(m.v);
+    else if(m.t==='ready'){modelReady=true;if(active)setStatus('Escuchando la pestaña','on')}
+    else if(m.t==='err'){setStatus('No se pudo cargar el modelo. Revisa tu internet','warn')}
+    else if(m.t==='text'){
+      pending=Math.max(0,pending-1);
+      interim=pending?{k:blocks.length?blocks[blocks.length-1].k:'c',t:'…'}:null;
+      const t=m.v;
+      if(t&&!BAD.test(t)){
+        const k=lang(t),last=blocks[blocks.length-1];
+        if(last&&last.k===k&&Date.now()-last.ts<12000){last.t+=' '+t;last.ts=Date.now()}
+        else blocks.push({k,t,ts:Date.now()});
+      }
+      render();
+    }
+  };
+}
+const workletSrc=`class P extends AudioWorkletProcessor{process(i){const c=i[0][0];if(c)this.port.postMessage(c.slice(0));return true}}registerProcessor('p',P)`;
+let cur=[],voiced=false,silentMs=0,curMs=0;
+function onBlock(f){
+  let s=0;for(let i=0;i<f.length;i++)s+=f[i]*f[i];
+  const rms=Math.sqrt(s/f.length),ms=f.length/16;
+  cur.push(f);curMs+=ms;
+  if(rms>0.01){voiced=true;silentMs=0}else silentMs+=ms;
+  if(!voiced){while(curMs>300){curMs-=cur.shift().length/16}return}
+  if((silentMs>=450)||curMs>=9000)flush();
+}
+function flush(){
+  const n=cur.reduce((a,b)=>a+b.length,0);
+  if(voiced&&n>4800){
+    const a=new Float32Array(n);let o=0;cur.forEach(b=>{a.set(b,o);o+=b.length});
+    pending++;interim={k:blocks.length?blocks[blocks.length-1].k:'c',t:'…'};render();
+    worker.postMessage({audio:a},[a.buffer]);
+  }
+  cur=[];voiced=false;silentMs=0;curMs=0;
+}
+async function start(){
+  try{
+    // Solo audio de pestaña/sistema. Nunca se pide el micrófono.
+    stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true});
+  }catch(e){setStatus('No se compartió nada','warn');return}
+  stream.getVideoTracks().forEach(t=>t.stop());
+  if(!stream.getAudioTracks().length){setStatus('Marca “Compartir audio de la pestaña”','warn');return}
+  stream.getAudioTracks()[0].onended=()=>{stop(true)};
+  active=true;$('go').textContent='Compartir pestaña';$('setup').classList.add('hide');
+  $('go').classList.add('hide');$('stop').classList.remove('hide');
+  cloud=!!$('key').value.trim();
+  try{localStorage.setItem('dgkey',$('key').value.trim())}catch(e){}
+  if(cloud){
+    setStatus('Conectando…','warn');openWS();
+    clearInterval(dog);
+    dog=setInterval(()=>{if(!active)return;const t=stream.getAudioTracks()[0];if(!t||t.readyState==='ended')stop(true)},2000);
+    try{wake=await navigator.wakeLock.request('screen')}catch(e){}
+    return;
+  }
+  startWorker();
+  setStatus(modelReady?'Escuchando la pestaña':'Preparando modelo…',modelReady?'on':'warn');
+  ctx=new AudioContext({sampleRate:16000});
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([workletSrc],{type:'text/javascript'})));
+  src=ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
+  node=new AudioWorkletNode(ctx,'p');node.port.onmessage=e=>onBlock(e.data);
+  src.connect(node); // sin conectar a la salida: no suena doble
+  // Mantener viva la pestaña aunque pase rato sin voz: tono inaudible + bloqueo anti-congelado
+  try{const g=ctx.createGain();g.gain.value=0.0002;const o=ctx.createOscillator();o.frequency.value=30;o.connect(g);g.connect(ctx.destination);o.start()}catch(e){}
+  try{navigator.locks.request('transcriptor-keep',()=>new Promise(()=>{}))}catch(e){}
+  clearInterval(dog);
+  dog=setInterval(()=>{
+    if(!active)return;
+    if(ctx.state!=='running')ctx.resume().catch(()=>{});
+    const t=stream.getAudioTracks()[0];
+    if(!t||t.readyState==='ended')stop(true);
+  },2000);
+  try{wake=await navigator.wakeLock.request('screen')}catch(e){}
+}
+function stop(ended){
+  if(active&&!cloud&&cur.length)flush();
+  try{ws&&ws.close()}catch(e){}
+  active=false;
+  try{node&&node.disconnect();ctx&&ctx.close()}catch(e){}
+  stream&&stream.getTracks().forEach(t=>t.stop());
+  setStatus(ended?'Se cortó el audio compartido. Pulsa Reanudar':'Detenido',ended?'warn':'');
+  clearInterval(dog);
+  $('go').textContent=ended?'Reanudar':'Compartir pestaña';
+  if(!ended)dot.className='dot';
+  $('go').classList.remove('hide');$('stop').classList.add('hide');
+  try{wake&&wake.release()}catch(e){}
+}
+document.addEventListener('visibilitychange',async()=>{
+  if(active&&document.visibilityState==='visible'){try{wake=await navigator.wakeLock.request('screen')}catch(e){}}
+});
+function setStatus(t,s){statusEl.textContent=t;dot.className='dot '+(s||'')}
+function openWS(){
+  const url='wss://api.deepgram.com/v1/listen?model=nova-3&language=multi&smart_format=true&punctuate=true&diarize=true&interim_results=true&endpointing=400&utterance_end_ms=1200';
+  ws=new WebSocket(url,['token',$('key').value.trim()]);
+  ws.onopen=()=>{
+    retry=0;setStatus('Escuchando la pestaña (modo rápido)','on');
+    const mt=MediaRecorder.isTypeSupported('audio/webm;codecs=opus')?'audio/webm;codecs=opus':'';
+    rec=new MediaRecorder(new MediaStream(stream.getAudioTracks()),mt?{mimeType:mt}:{});
+    rec.ondataavailable=e=>{if(e.data.size&&ws.readyState===1)ws.send(e.data)};
+    rec.start(250);
+    clearInterval(keepTimer);
+    keepTimer=setInterval(()=>{if(ws.readyState===1)ws.send(JSON.stringify({type:'KeepAlive'}))},5000);
+  };
+  ws.onmessage=onMsg;
+  ws.onclose=()=>{
+    try{rec&&rec.state!=='inactive'&&rec.stop()}catch(e){}
+    clearInterval(keepTimer);
+    if(active&&stream&&stream.getAudioTracks().some(t=>t.readyState==='live')){
+      setStatus('Reconectando…','warn');setTimeout(()=>{if(active)openWS()},Math.min(1000*++retry,5000));
+    }
+  };
+  ws.onerror=()=>setStatus('Error: revisa la clave de Deepgram','warn');
+}
+
+/* ---------- Botones ---------- */
+$('go').onclick=start;$('stop').onclick=()=>stop(false);
+$('swap').onclick=()=>{swapped=!swapped;render()};
+const setFs=v=>{document.documentElement.style.setProperty('--fs',v+'px');$('size').value=v};
+try{setFs(localStorage.getItem('fs')||18)}catch(e){}
+$('size').oninput=e=>{setFs(e.target.value);try{localStorage.setItem('fs',e.target.value)}catch(_){}};
+$('clear').onclick=()=>{blocks=[];interim=null;render()};
+const asText=()=>blocks.map(b=>lab(b.k)+': '+clean(b.t)).join('\n\n');
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText(asText());setStatus('Copiado','on')}catch(e){setStatus('No se pudo copiar','warn')}};
+$('save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([asText()],{type:'text/plain'}));a.download='transcripcion.txt';a.click()};
+</script>
+</body>
+</html>
