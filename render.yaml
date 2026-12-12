@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: transcriptor-medico
+    runtime: static
+    buildCommand: echo "sin build"
+    staticPublishPath: .
